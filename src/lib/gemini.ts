@@ -1,15 +1,10 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { Question } from '@/types';
 
+const MODEL_NAMES = ['gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-flash-latest'];
+
 export async function extractQuestions(pageImages: string[]): Promise<Question[]> {
   const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-  const model = genAI.getGenerativeModel({
-    model: 'gemini-2.0-flash',
-    generationConfig: {
-      responseMimeType: 'application/json',
-      temperature: 0.1,
-    },
-  });
 
   const imageParts = pageImages.map((img) => ({
     inlineData: {
@@ -51,32 +46,50 @@ Return JSON with this EXACT structure:
 }`;
 
   let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const result = await model.generateContent([prompt, ...imageParts]);
-      const response = result.response;
-      const text = response.text();
 
-      try {
-        const parsed = JSON.parse(text);
-        return parsed.questions || [];
-      } catch {
-        const jsonMatch = text.match(/```json\s*([\s\S]*?)\s*```/) || text.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[1] || jsonMatch[0]);
-          return parsed.questions || [];
+  for (const modelName of MODEL_NAMES) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      });
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const result = await model.generateContent([prompt, ...imageParts]);
+          const response = result.response;
+          const text = response.text();
+
+          try {
+            const parsed = JSON.parse(text);
+            return parsed.questions || [];
+          } catch {
+            const jsonMatch = text.match(/```json\s*([\s\S]*?)\s*```/) || text.match(/\{[\s\S]*\}/);
+            if (jsonMatch) {
+              const parsed = JSON.parse(jsonMatch[1] || jsonMatch[0]);
+              return parsed.questions || [];
+            }
+            throw new Error('Failed to parse questions from AI response');
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err : new Error(String(err));
+          if (attempt < 1 && !lastError.message.includes('404')) {
+            await new Promise(resolve => setTimeout(resolve, 1500));
+          } else {
+            break;
+          }
         }
-        throw new Error('Failed to parse questions from AI response');
       }
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      console.error(`Attempt ${attempt + 1} failed:`, lastError.message);
-      if (attempt < 1) {
-        await new Promise(resolve => setTimeout(resolve, 2000));
-      }
+      continue;
     }
   }
-  throw lastError || new Error('Failed to extract questions after retries');
+
+  throw lastError || new Error('Failed to extract questions after trying all models');
 }
 
 export async function mapAndGradeAnswers(
@@ -123,13 +136,6 @@ export async function mapAndGradeAnswers(
   };
 }> {
   const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-  const model = genAI.getGenerativeModel({
-    model: 'gemini-2.0-flash',
-    generationConfig: {
-      responseMimeType: 'application/json',
-      temperature: 0.1,
-    },
-  });
 
   const imageParts = answerSheetImages.map((img) => ({
     inlineData: {
@@ -209,28 +215,46 @@ Return JSON with this EXACT structure:
 }`;
 
   let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const result = await model.generateContent([prompt, ...imageParts]);
-      const response = result.response;
-      const text = response.text();
 
-      try {
-        return JSON.parse(text);
-      } catch {
-        const jsonMatch = text.match(/```json\s*([\s\S]*?)\s*```/) || text.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          return JSON.parse(jsonMatch[1] || jsonMatch[0]);
+  for (const modelName of MODEL_NAMES) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      });
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const result = await model.generateContent([prompt, ...imageParts]);
+          const response = result.response;
+          const text = response.text();
+
+          try {
+            return JSON.parse(text);
+          } catch {
+            const jsonMatch = text.match(/```json\s*([\s\S]*?)\s*```/) || text.match(/\{[\s\S]*\}/);
+            if (jsonMatch) {
+              return JSON.parse(jsonMatch[1] || jsonMatch[0]);
+            }
+            throw new Error('Failed to parse answer mapping from AI response');
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err : new Error(String(err));
+          if (attempt < 1 && !lastError.message.includes('404')) {
+            await new Promise(resolve => setTimeout(resolve, 1500));
+          } else {
+            break;
+          }
         }
-        throw new Error('Failed to parse answer mapping from AI response');
       }
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      console.error(`mapAndGrade attempt ${attempt + 1} failed:`, lastError.message);
-      if (attempt < 1) {
-        await new Promise(resolve => setTimeout(resolve, 2000));
-      }
+      continue;
     }
   }
-  throw lastError || new Error('Failed to map answers after retries');
+
+  throw lastError || new Error('Failed to map answers after trying all models');
 }
